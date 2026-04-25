@@ -460,8 +460,144 @@ function openProjectModal(p = null) {
       return m ? `<option value="${esc(m.id)}">${esc(m.name)} (@${esc(m.id)}) — ${esc(m.role || '未指定角色')}</option>` : "";
     }).join("");
   leaderSel.value = (p && p.leader_id) || "";
+
+  // 🌐 远程协作面板
+  renderRemotePanel(p);
+
   $("#project-modal").classList.remove("hidden");
   setTimeout(() => $("#pm-name").focus(), 50);
+}
+
+// ============ 远程协作面板 ============
+function renderRemotePanel(p) {
+  const enabled = !!(p && p.remote_enabled);
+  const cfg = (p && p.relay_config) || {};
+  const invites = (p && p.invites) || [];
+
+  $("#pm-remote-enabled").checked = enabled;
+  $("#pm-relay-url").value = cfg.url || "";
+  $("#pm-team-id").value = cfg.team_id || "";
+  $("#pm-team-secret").value = cfg.team_secret || "";
+  $("#pm-team-secret").type = "password";
+
+  // 状态徽章
+  const statusEl = $("#pm-remote-status");
+  if (enabled) {
+    statusEl.className = "remote-status on";
+    statusEl.textContent = "🟢 已启用";
+  } else {
+    statusEl.className = "remote-status off";
+    statusEl.textContent = "⚫ 未启用";
+  }
+
+  // 邀请列表
+  renderInviteList(invites);
+
+  // 锁定 / 只读判断（这里 UI 端用宽松策略，真权限在后端）
+  // 简单策略：编辑现有项目时显示，新建项目隐藏整个 invite section
+  if (!p) {
+    $("#pm-invite-section").style.display = "none";
+  } else {
+    $("#pm-invite-section").style.display = "";
+  }
+}
+
+function renderInviteList(invites) {
+  const list = $("#pm-invite-list");
+  if (!invites || !invites.length) {
+    list.innerHTML = '<div class="hint" style="padding:8px 0">暂无邀请。点上方"📤 生成新邀请"开始。</div>';
+    return;
+  }
+  const now = new Date();
+  list.innerHTML = invites.map((iv) => {
+    const exp = new Date(iv.expires_at);
+    const isExpired = exp < now;
+    const isUsed = !!iv.used_at;
+    const cls = isUsed ? "used" : (isExpired ? "expired" : "");
+    const status = isUsed ? "✅ 已使用"
+      : (isExpired ? "⏱ 已过期"
+      : "⏳ 待使用");
+    return `<div class="invite-row ${cls}">
+      <span class="invite-mid">@${esc(iv.mid)}</span>
+      <span class="invite-meta">${esc(iv.role || '-')} · 过期 ${esc((iv.expires_at||'').slice(11,16))}</span>
+      <span>${status}</span>
+      ${isUsed || isExpired ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-iid="${esc(iv.id)}" data-action="revoke-invite">撤销</button>`}
+    </div>`;
+  }).join("");
+  // 绑定撤销按钮
+  list.querySelectorAll('[data-action="revoke-invite"]').forEach((btn) => {
+    btn.addEventListener("click", () => revokeInvite(btn.dataset.iid));
+  });
+}
+
+async function revokeInvite(iid) {
+  const pid = state.editing.projectId;
+  if (!pid) return;
+  if (!confirm("撤销这个邀请？")) return;
+  try {
+    await api(`/api/projects/${pid}/invites/${iid}`, {
+      method: "DELETE",
+      body: { actor: getCurrentActor() },
+    });
+    toast("已撤销");
+    // 重新加载项目数据
+    await loadAndRender();
+    const p = findProject(pid);
+    renderInviteList((p && p.invites) || []);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function generateRelaySecret() {
+  const pid = state.editing.projectId;
+  if (!pid) {
+    toast("请先保存项目再生成密钥", "err");
+    return;
+  }
+  try {
+    const r = await api(`/api/projects/${pid}/relay/generate-secret`, {
+      method: "POST",
+      body: { actor: getCurrentActor() },
+    });
+    $("#pm-team-id").value = r.team_id;
+    $("#pm-team-secret").value = r.team_secret;
+    toast("✅ 已生成新密钥（需点保存才生效）");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function generateInvite() {
+  const pid = state.editing.projectId;
+  if (!pid) { toast("请先保存项目", "err"); return; }
+  const mid = prompt("被邀请的成员 ID（必须是该项目成员或新成员）：", "");
+  if (!mid) return;
+  const role = prompt(`@${mid} 的角色（可选）：`, "");
+  const ttlStr = prompt("邀请有效时长（分钟，5-1440）：", "60");
+  const ttl = parseInt(ttlStr) || 60;
+  try {
+    const r = await api(`/api/projects/${pid}/invites`, {
+      method: "POST",
+      body: { actor: getCurrentActor(), mid, role, ttl_minutes: ttl },
+    });
+    // 弹出邀请详情 modal
+    showInviteDetail(r.invite, r.invite_string);
+    // 刷新列表
+    await loadAndRender();
+    const p = findProject(pid);
+    renderInviteList((p && p.invites) || []);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function showInviteDetail(invite, inviteString) {
+  $("#iv-mid").textContent = `@${invite.mid}`;
+  $("#iv-role").textContent = invite.role || "(未指定)";
+  $("#iv-exp").textContent = invite.expires_at;
+  $("#iv-string").value = inviteString;
+  $("#invite-modal").classList.remove("hidden");
+}
+
+function getCurrentActor() {
+  // 简化：actor = leader_id（UI 默认 admin 模式，敏感操作填 Leader）
+  // 实际生产应该接入登录态。此处暂时让 UI 调时不传 actor (admin 通过)
+  return "";
 }
 
 async function saveProject() {
@@ -475,7 +611,18 @@ async function saveProject() {
     const startup_prompt = $("#pm-startup").value.trim();
     const system_prompt = $("#pm-system-prompt").value.trim();
     const leader_id = $("#pm-leader").value;
-    const body = { name, description, layout, auto_poll, poll_interval, startup_prompt, system_prompt, leader_id };
+    // 远程协作字段
+    const remote_enabled = $("#pm-remote-enabled").checked;
+    const relay_config = {
+      url: $("#pm-relay-url").value.trim(),
+      team_id: $("#pm-team-id").value.trim(),
+      team_secret: $("#pm-team-secret").value.trim(),
+    };
+    const body = {
+      name, description, layout, auto_poll, poll_interval,
+      startup_prompt, system_prompt, leader_id,
+      remote_enabled, relay_config,
+    };
     if (state.editing.projectId) {
       await api(`/api/projects/${state.editing.projectId}`, { method: "PATCH", body });
     } else {
@@ -502,6 +649,7 @@ function openMemberModal(m = null, { afterSaveLinkTo = null } = {}) {
   $("#mm-cmd").value = m ? (m.launch_command || "") : "";
   $("#mm-profile").value = m ? (m.iterm_profile || "") : "";
   $("#mm-system-prompt").value = m ? (m.system_prompt || "") : "";
+  $("#mm-transport").value = m ? (m.transport || "local") : "local";
   $("#mm-path-hint").textContent = "";
   $("#mm-path-hint").className = "hint";
   $("#member-modal").classList.remove("hidden");
@@ -539,6 +687,7 @@ async function saveMember() {
     launch_command: $("#mm-cmd").value.trim(),
     iterm_profile: $("#mm-profile").value.trim(),
     system_prompt: $("#mm-system-prompt").value.trim(),
+    transport: $("#mm-transport").value || "local",
   };
   if (!body.name || !body.project_path) {
     toast("成员名和项目目录必填", "err"); return;
@@ -1194,6 +1343,35 @@ $("#tp-apply")?.addEventListener("click", () => {
 });
 
 $("#mm-use-template")?.addEventListener("click", () => openTemplatePicker("mm-system-prompt"));
+
+// ============ 远程协作面板事件绑定 ============
+$("#pm-gen-secret")?.addEventListener("click", generateRelaySecret);
+$("#pm-toggle-secret")?.addEventListener("click", () => {
+  const inp = $("#pm-team-secret");
+  inp.type = inp.type === "password" ? "text" : "password";
+});
+$("#pm-copy-secret")?.addEventListener("click", async () => {
+  const v = $("#pm-team-secret").value;
+  if (!v) return;
+  try {
+    await navigator.clipboard.writeText(v);
+    toast("Team Secret 已复制");
+  } catch { toast("复制失败 (浏览器权限)", "err"); }
+});
+$("#pm-new-invite")?.addEventListener("click", generateInvite);
+
+// 邀请详情 modal 的复制按钮
+$("#iv-copy")?.addEventListener("click", async () => {
+  const v = $("#iv-string").value;
+  try { await navigator.clipboard.writeText(v); toast("已复制邀请字符串"); }
+  catch { toast("复制失败", "err"); }
+});
+$("#iv-copy-cmd")?.addEventListener("click", async () => {
+  const v = $("#iv-string").value;
+  const cmd = `collab-client join "${v}"`;
+  try { await navigator.clipboard.writeText(cmd); toast("已复制完整命令"); }
+  catch { toast("复制失败", "err"); }
+});
 $("#pm-use-template")?.addEventListener("click", () => openTemplatePicker("pm-system-prompt"));
 
 // ============ 审计日志 ============

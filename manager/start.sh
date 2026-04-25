@@ -30,7 +30,24 @@ fi
 
 echo "🚀 启动 Collab Manager (port $PORT)..."
 cd "$HERE"
-COLLAB_MANAGER_PORT="$PORT" nohup python3 server.py > "$LOG_FILE" 2>&1 &
+
+# 选用第一个能 import flask 的 Python (兼容 3.14 系统 python 缺包/损坏)
+PY_BIN=""
+for cand in python3.11 python3.12 python3.13 python3 python; do
+  if command -v "$cand" >/dev/null 2>&1; then
+    if "$cand" -c "import flask" >/dev/null 2>&1; then
+      PY_BIN="$cand"
+      break
+    fi
+  fi
+done
+if [[ -z "$PY_BIN" ]]; then
+  echo "❌ 找不到带 flask 的 Python. 安装: pip3.11 install flask"
+  exit 1
+fi
+echo "   Python: $($PY_BIN --version 2>&1)"
+
+COLLAB_MANAGER_PORT="$PORT" nohup "$PY_BIN" server.py > "$LOG_FILE" 2>&1 &
 echo $! > "$PID_FILE"
 
 # 等服务起来

@@ -8,7 +8,10 @@ Collab 团队管理 Web UI (v2)
 import json
 import os
 import fcntl
+import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory, abort
 
@@ -38,25 +41,90 @@ WORKSPACES_DIR.mkdir(exist_ok=True)
 app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
 
 
+# ==================== 事件 Webhook (collab-cloud 集成点) ====================
+# 用环境变量 COLLAB_WEBHOOKS=url1,url2 配置.
+# 不设 = 完全无影响 (函数瞬间 return, 0 性能损耗).
+# 设了 = 内部事件会以 fire-and-forget 方式 POST 到这些 URL.
+COLLAB_WEBHOOKS: list[str] = [
+    u.strip() for u in os.environ.get("COLLAB_WEBHOOKS", "").split(",") if u.strip()
+]
+
+
+def _emit_webhook(event_type: str, payload: dict) -> None:
+    """把内部事件推给所有订阅的 webhook URL.
+
+    fire-and-forget: 后台线程发送, 不阻塞主流程, 不影响 API 响应时间.
+    任何 URL 失败/超时静默忽略.
+    """
+    if not COLLAB_WEBHOOKS:
+        return  # 99% 用户走这条短路
+
+    body = {"type": event_type, "ts": time.time(), **payload}
+    try:
+        body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except Exception:
+        return
+
+    def _post_all() -> None:
+        for url in COLLAB_WEBHOOKS:
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=body_bytes,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                resp = urllib.request.urlopen(req, timeout=2)
+                resp.read()
+                resp.close()
+                if os.environ.get("COLLAB_WEBHOOK_DEBUG"):
+                    print(f"[webhook] ✅ POST {url} - {event_type}", flush=True)
+            except Exception as e:
+                if os.environ.get("COLLAB_WEBHOOK_DEBUG"):
+                    print(f"[webhook] ❌ POST {url} - {event_type}: {type(e).__name__}: {e}", flush=True)
+
+    threading.Thread(target=_post_all, daemon=True).start()
+
+
 # ==================== 数据层（带文件锁 + 自动迁移） ====================
-def _migrate(data: dict) -> dict:
-    """v1 → v2 迁移：把内嵌的 members 提升成全局池子"""
-    if data.get("version") == 2:
-        return data
-    all_members = []
-    seen_ids = set()
+def _migrate(data: dict) -> tuple[dict, bool]:
+    """version 迁移 + 新字段补默认值. 返回 (data, dirty) — dirty=True 表示需要回写"""
+    dirty = False
+
+    # v1 → v2
+    if data.get("version", 1) < 2:
+        all_members = []
+        seen_ids = set()
+        for p in data.get("projects", []):
+            ids = []
+            for m in p.get("members", []):
+                if m["id"] not in seen_ids:
+                    all_members.append(m)
+                    seen_ids.add(m["id"])
+                ids.append(m["id"])
+            p["member_ids"] = ids
+            p.pop("members", None)
+        data["members"] = all_members
+        data["version"] = 2
+        dirty = True
+
+    # 远程协作字段补默认
     for p in data.get("projects", []):
-        ids = []
-        for m in p.get("members", []):
-            if m["id"] not in seen_ids:
-                all_members.append(m)
-                seen_ids.add(m["id"])
-            ids.append(m["id"])
-        p["member_ids"] = ids
-        p.pop("members", None)
-    data["members"] = all_members
-    data["version"] = 2
-    return data
+        if "remote_enabled" not in p:
+            p["remote_enabled"] = False
+            dirty = True
+        if "relay_config" not in p:
+            p["relay_config"] = {"url": "", "team_id": "", "team_secret": ""}
+            dirty = True
+        if "invites" not in p:
+            p["invites"] = []
+            dirty = True
+    for m in data.get("members", []):
+        if "transport" not in m:
+            m["transport"] = "local"
+            dirty = True
+
+    return data, dirty
 
 
 def _load() -> dict:
@@ -66,8 +134,8 @@ def _load() -> dict:
             data = json.load(f)
         finally:
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-    migrated = _migrate(data)
-    if migrated is not data or migrated.get("version") != data.get("version"):
+    migrated, dirty = _migrate(data)
+    if dirty:
         _save(migrated)
     return migrated
 
@@ -399,6 +467,15 @@ def create_project():
         "startup_prompt": (body.get("startup_prompt") or "").strip() if "startup_prompt" in body else DEFAULT_STARTUP_PROMPT,
         "system_prompt": (body.get("system_prompt") or "").strip(),   # 项目级共享指令（所有成员看）
         "leader_id": (body.get("leader_id") or "").strip(),           # 项目 Leader（团队负责人，可配置团队/成员 system_prompt）
+        # 🌐 远程协作 (collab-cloud 集成) — 默认全部关闭
+        "remote_enabled": False,
+        "relay_config": {
+            # url / team_id / team_secret 三个字段都需要 Leader 显式设置
+            "url": "",
+            "team_id": "",
+            "team_secret": "",
+        },
+        "invites": [],     # 邀请记录: [{id, mid, role, created_at, expires_at, used_at, created_by}]
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "member_ids": [],
     }
@@ -481,6 +558,47 @@ def update_project(pid):
             _audit_log(actor, "project.leader", pid,
                        before=old_lid, after=new_lid,
                        context={"project_name": proj["name"]})
+
+    # 🌐 远程协作 (Leader-only)
+    if "remote_enabled" in body:
+        err = _require_leader_if_actor(body, proj, "启用/关闭远程协作")
+        if err: return err
+        new_re = bool(body["remote_enabled"])
+        old_re = bool(proj.get("remote_enabled", False))
+        # 启用前必须先有 Leader
+        if new_re and not (proj.get("leader_id") or "").strip():
+            return jsonify({"error": "启用远程协作前必须先指定项目 Leader"}), 400
+        # 启用前 relay_config 必须填齐
+        if new_re:
+            rc = body.get("relay_config") or proj.get("relay_config") or {}
+            if not all(rc.get(k) for k in ("url", "team_id", "team_secret")):
+                return jsonify({"error": "启用远程协作前必须配置 url / team_id / team_secret"}), 400
+        if new_re != old_re:
+            proj["remote_enabled"] = new_re
+            _audit_log(actor, "project.remote_enabled", pid,
+                       before=old_re, after=new_re,
+                       context={"project_name": proj["name"]})
+
+    if "relay_config" in body:
+        err = _require_leader_if_actor(body, proj, "修改 Relay 配置")
+        if err: return err
+        rc_in = body.get("relay_config") or {}
+        old_rc = proj.get("relay_config", {})
+        new_rc = {
+            "url": (rc_in.get("url") or old_rc.get("url") or "").strip(),
+            "team_id": (rc_in.get("team_id") or old_rc.get("team_id") or "").strip(),
+            "team_secret": (rc_in.get("team_secret") or old_rc.get("team_secret") or "").strip(),
+        }
+        if new_rc != old_rc:
+            proj["relay_config"] = new_rc
+            # 审计时不暴露 secret 的实际值
+            _audit_log(actor, "project.relay_config", pid,
+                       before={"url": old_rc.get("url",""), "team_id": old_rc.get("team_id",""),
+                               "team_secret_set": bool(old_rc.get("team_secret"))},
+                       after={"url": new_rc["url"], "team_id": new_rc["team_id"],
+                              "team_secret_set": bool(new_rc["team_secret"])},
+                       context={"project_name": proj["name"]})
+
     _save_with_sync(data)
     return jsonify(proj)
 
@@ -546,6 +664,7 @@ def create_member():
         "launch_command": (body.get("launch_command") or "").strip() or "claude",
         "iterm_profile": (body.get("iterm_profile") or "").strip(),
         "system_prompt": (body.get("system_prompt") or "").strip(),   # 成员级个性指令
+        "transport": (body.get("transport") or "local").strip(),       # 'local' | 'remote'
     }
     data["members"].append(member)
     _save_with_sync(data)
@@ -576,21 +695,24 @@ def update_member(mid):
                 "error": f"只有 @{mid} 所在项目的 Leader 才能修改其配置",
                 "your_id": actor,
             }), 403
-        # Leader 权限只允许修改 role 和 system_prompt（不能改别人的路径/启动命令）
-        allowed_keys = {"role", "system_prompt"}
+        # Leader 权限只允许修改 role / system_prompt / transport（不能改别人的路径/启动命令）
+        allowed_keys = {"role", "system_prompt", "transport"}
     else:
-        allowed_keys = {"name", "project_path", "role", "launch_command", "iterm_profile", "system_prompt"}
+        allowed_keys = {"name", "project_path", "role", "launch_command", "iterm_profile", "system_prompt", "transport"}
 
-    for k in ("name", "project_path", "role", "launch_command", "iterm_profile", "system_prompt"):
+    for k in ("name", "project_path", "role", "launch_command", "iterm_profile", "system_prompt", "transport"):
         if k in body and k in allowed_keys:
             v = (body[k] or "").strip()
             if k == "project_path":
                 v = os.path.expanduser(v)
-            old_v = m.get(k, "")
+            # transport 只允许 'local' / 'remote'，否则忽略
+            if k == "transport" and v not in ("local", "remote"):
+                continue
+            old_v = m.get(k, "local" if k == "transport" else "")
             if old_v != v:
                 m[k] = v
-                # 只审计 role 和 system_prompt（其他字段改动一般是自维护）
-                if k in ("role", "system_prompt"):
+                # 审计 role / system_prompt / transport（其他字段改动一般是自维护）
+                if k in ("role", "system_prompt", "transport"):
                     _audit_log(actor, f"member.{k}", mid,
                                before=old_v, after=v,
                                context={"member_name": m.get("name","")})
@@ -1495,13 +1617,36 @@ def _write_task_md(task: dict) -> Path | None:
 
 
 def _push_to_member(project_id: str, mid: str, msg: str) -> dict:
-    """实时推送：成员在线 → 直接注入终端；离线 → 留在 inbox + 桌面通知。"""
+    """实时推送：成员在线 → 直接注入终端；离线 → 留在 inbox + 桌面通知。
+    远程成员（transport=remote）→ 走 webhook + 跳过 iTerm2。"""
     # 单行化（避免内含换行导致多次触发 Enter）
     single = msg.replace("\r", " ").replace("\n", " ").strip()
+
+    # 检查成员的 transport 设置
+    data = _load()
+    member = _find_member(data, mid)
+    transport = (member or {}).get("transport", "local")
+
+    # ----- 远程成员: 仅触发 webhook, 不走本地 iTerm2 -----
+    if transport == "remote":
+        _emit_webhook("member_message", {
+            "project_id": project_id,
+            "to": mid,
+            "transport": "remote",
+            "text": single,
+        })
+        return {"ok": True, "mode": "webhook"}
+
+    # ----- 本地成员 (transport=local 或缺省): 原有逻辑 -----
     if is_running(mid):
         # 任务通知是长文本给 Claude 当用户消息，需要强制 submit（补回车）
         r = write_to_session(mid, single, submit=True)
         r = {**r, "mode": "realtime"}
+        # 镜像到 webhook (供 collab-cloud 远程成员观看)
+        _emit_webhook("member_message", {
+            "project_id": project_id, "to": mid,
+            "transport": "local", "text": single,
+        })
         return r
     # 离线：写 inbox + 桌面通知
     try:
@@ -1523,6 +1668,11 @@ def _push_to_member(project_id: str, mid: str, msg: str) -> dict:
         )
     except Exception:
         pass
+    # 镜像到 webhook
+    _emit_webhook("member_message", {
+        "project_id": project_id, "to": mid,
+        "transport": "local-offline", "text": single,
+    })
     return {"ok": True, "mode": "inbox"}
 
 
@@ -1604,6 +1754,7 @@ def create_project_task(pid):
            + (f" — {brief}" if brief else "")
            + f" ｜ team.sh task accept {tid} 接受 / team.sh task show {tid} 详情")
     push = _push_to_member(pid, assignee, msg)
+    _emit_webhook("task_created", {"task": _task_to_dict(task)})
     return jsonify({"task": _task_to_dict(task), "push": push}), 201
 
 
@@ -1649,6 +1800,7 @@ def accept_task(tid):
     _write_task_md(t)
     msg = f"✅ [{tid}] @{actor} 已接受《{t['title']}》开始执行" + (f" — {text}" if text else "")
     push = _push_to_member(t["project_id"], t["creator"], msg)
+    _emit_webhook("task_accepted", {"task": _task_to_dict(t), "actor": actor})
     return jsonify({"task": _task_to_dict(t), "push": push})
 
 
@@ -1670,6 +1822,7 @@ def update_task_progress(tid):
     brief = text[:160] + ("…" if len(text) > 160 else "")
     msg = f"💬 [{tid}] @{actor} 更新《{t['title']}》: {brief}"
     push = _push_to_member(t["project_id"], other, msg)
+    _emit_webhook("task_updated", {"task": _task_to_dict(t), "actor": actor, "text": text})
     return jsonify({"task": _task_to_dict(t), "push": push})
 
 
@@ -1690,6 +1843,7 @@ def complete_task(tid):
     _write_task_md(t)
     msg = f"🎉 [{tid}] @{actor} 已完成《{t['title']}》" + (f" — 结果: {text[:160]}" if text else "")
     push = _push_to_member(t["project_id"], t["creator"], msg)
+    _emit_webhook("task_completed", {"task": _task_to_dict(t), "actor": actor, "text": text})
     return jsonify({"task": _task_to_dict(t), "push": push})
 
 
@@ -1709,6 +1863,7 @@ def cancel_task_route(tid):
     other = t["creator"] if actor == t["assignee"] else t["assignee"]
     msg = f"⛔ [{tid}] @{actor} 取消了《{t['title']}》" + (f" — {text}" if text else "")
     push = _push_to_member(t["project_id"], other, msg)
+    _emit_webhook("task_cancelled", {"task": _task_to_dict(t), "actor": actor, "text": text})
     return jsonify({"task": _task_to_dict(t), "push": push})
 
 
@@ -1744,7 +1899,158 @@ def reassign_task_route(tid):
     if old_assignee and old_assignee != actor:
         push_old = _push_to_member(t["project_id"], old_assignee,
                                    f"ℹ️  [{tid}] 该任务已从你转派给 @{new_assignee}")
+    _emit_webhook("task_reassigned", {
+        "task": _task_to_dict(t), "actor": actor,
+        "old_assignee": old_assignee, "new_assignee": new_assignee,
+    })
     return jsonify({"task": _task_to_dict(t), "push_new": push_new, "push_old": push_old})
+
+
+# ==================== 邀请码（Leader-only，远程协作用） ====================
+# 邀请码 = HMAC-签名的 JWT-style token. 含 tid / mid / role / exp.
+# Leader 用项目的 team_secret 签名生成. 后续给到对方使用 collab-client 加入.
+import base64
+import hashlib
+import hmac
+import secrets as _py_secrets
+import uuid
+
+
+def _b64u(raw: bytes) -> str:
+    """URL-safe base64 (no padding) — match relay/auth.py"""
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _make_invite_token(tid: str, mid: str, role: str, ttl_sec: int, secret: str) -> str:
+    """生成一次性邀请 token. 不存 server 端, 由 Leader 复制给对方."""
+    payload = {
+        "tid": tid, "mid": mid, "role": role,
+        "kind": "invite",
+        "exp": int(time.time()) + ttl_sec,
+        "jti": uuid.uuid4().hex,   # 唯一 ID, 防重放
+    }
+    p1 = _b64u(b'{"alg":"HS256","typ":"JWT"}')
+    p2 = _b64u(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(secret.encode(), f"{p1}.{p2}".encode(), hashlib.sha256).digest()
+    p3 = _b64u(sig)
+    return f"{p1}.{p2}.{p3}"
+
+
+@app.post("/api/projects/<pid>/invites")
+def create_invite(pid):
+    """创建邀请码 (Leader-only). 返回完整 token 一次, 服务端只存元数据."""
+    body = request.get_json(force=True) or {}
+    data = _load()
+    proj = _find_project(data, pid)
+    if not proj:
+        abort(404)
+
+    err = _require_leader_if_actor(body, proj, "生成邀请码")
+    if err: return err
+
+    if not proj.get("remote_enabled"):
+        return jsonify({"error": "项目尚未启用远程协作"}), 400
+    rc = proj.get("relay_config") or {}
+    if not all(rc.get(k) for k in ("url", "team_id", "team_secret")):
+        return jsonify({"error": "Relay 配置不完整"}), 400
+
+    mid = (body.get("mid") or "").strip()
+    if not mid:
+        return jsonify({"error": "mid 必填（被邀请者的成员 ID）"}), 400
+    role = (body.get("role") or "").strip()
+    ttl_min = int(body.get("ttl_minutes") or 60)
+    if not 5 <= ttl_min <= 24 * 60:
+        return jsonify({"error": "ttl_minutes 必须在 5-1440 之间"}), 400
+
+    actor = (body.get("actor") or "admin").strip()
+    iid = uuid.uuid4().hex[:12]
+    now_s = time.strftime("%Y-%m-%d %H:%M:%S")
+    expires_at_s = time.strftime(
+        "%Y-%m-%d %H:%M:%S", time.localtime(time.time() + ttl_min * 60)
+    )
+
+    token = _make_invite_token(rc["team_id"], mid, role, ttl_min * 60, rc["team_secret"])
+
+    invites = proj.setdefault("invites", [])
+    invites.append({
+        "id": iid,
+        "mid": mid,
+        "role": role,
+        "created_at": now_s,
+        "expires_at": expires_at_s,
+        "used_at": None,
+        "created_by": actor,
+    })
+    _save_with_sync(data)
+    _audit_log(actor, "invite.issue", pid,
+               after={"id": iid, "mid": mid, "ttl_minutes": ttl_min},
+               context={"project_name": proj["name"]})
+
+    # 邀请字符串: 把 url + team_id + mid + token 合成一行, 方便 Leader 复制粘贴
+    invite_payload = {
+        "url": rc["url"],
+        "team_id": rc["team_id"],
+        "mid": mid,
+        "token": token,
+        "expires_at": expires_at_s,
+    }
+    invite_string = base64.urlsafe_b64encode(
+        json.dumps(invite_payload, ensure_ascii=False).encode()
+    ).rstrip(b"=").decode()
+
+    return jsonify({
+        "invite": {**invite_payload, "id": iid, "role": role, "created_at": now_s},
+        "invite_string": invite_string,
+    }), 201
+
+
+@app.get("/api/projects/<pid>/invites")
+def list_invites(pid):
+    data = _load()
+    proj = _find_project(data, pid)
+    if not proj:
+        abort(404)
+    return jsonify({"invites": proj.get("invites", [])})
+
+
+@app.delete("/api/projects/<pid>/invites/<iid>")
+def revoke_invite(pid, iid):
+    body = request.get_json(silent=True) or {}
+    data = _load()
+    proj = _find_project(data, pid)
+    if not proj:
+        abort(404)
+    err = _require_leader_if_actor(body, proj, "撤销邀请码")
+    if err: return err
+
+    invites = proj.get("invites", [])
+    before_n = len(invites)
+    proj["invites"] = [iv for iv in invites if iv.get("id") != iid]
+    if len(proj["invites"]) == before_n:
+        return jsonify({"error": "邀请不存在"}), 404
+    _save_with_sync(data)
+    actor = (body.get("actor") or "admin").strip()
+    _audit_log(actor, "invite.revoke", pid,
+               after={"id": iid},
+               context={"project_name": proj["name"]})
+    return jsonify({"ok": True})
+
+
+# ==================== 远程协作配置工具 ====================
+@app.post("/api/projects/<pid>/relay/generate-secret")
+def generate_relay_secret(pid):
+    """为项目生成 Relay 密钥 (Leader-only). 返回 team_id 和 team_secret 建议值."""
+    body = request.get_json(silent=True) or {}
+    data = _load()
+    proj = _find_project(data, pid)
+    if not proj:
+        abort(404)
+    err = _require_leader_if_actor(body, proj, "生成 Relay 密钥")
+    if err: return err
+    return jsonify({
+        "team_id": f"t-{_py_secrets.token_urlsafe(8)}",
+        "team_secret": _py_secrets.token_urlsafe(32),
+    })
 
 
 if __name__ == "__main__":

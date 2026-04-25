@@ -17,6 +17,61 @@
   font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
+/* ============ 远程协作面板 ============ */
+.remote-panel {
+  margin-top: 14px; padding: 12px; border-radius: 8px;
+  background: var(--bg-2); border: 1px solid var(--border);
+}
+.remote-panel summary {
+  cursor: pointer; font-weight: 600; font-size: 14px;
+  padding: 4px 0; display: flex; align-items: center; gap: 8px;
+}
+.remote-panel summary::-webkit-details-marker { display: none; }
+.remote-panel summary::before { content: "▶"; font-size: 10px; transition: transform 0.15s; }
+.remote-panel[open] summary::before { transform: rotate(90deg); }
+
+.remote-status {
+  margin-left: auto; font-size: 11px; padding: 2px 8px;
+  border-radius: 10px; background: var(--card); color: var(--text-dim);
+  font-weight: normal;
+}
+.remote-status.on { background: rgba(55, 208, 122, 0.15); color: var(--ok); }
+.remote-status.off { background: var(--bg); color: var(--text-faint); }
+
+.leader-only-tag {
+  display: inline-block; padding: 1px 6px; margin-left: 4px;
+  border-radius: 3px; font-size: 10px; font-weight: 500;
+  background: rgba(241, 178, 74, 0.15); color: var(--warn);
+  border: 1px solid rgba(241, 178, 74, 0.3);
+}
+
+.hint.warn {
+  padding: 6px 10px; border-radius: 4px;
+  background: rgba(241, 178, 74, 0.1); color: var(--warn);
+}
+
+.remote-config { margin-top: 10px; }
+
+.invite-section { margin-top: 6px; }
+.invite-row {
+  display: flex; gap: 8px; align-items: center;
+  padding: 6px 8px; margin-bottom: 4px;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 6px; font-size: 12px;
+}
+.invite-row.expired { opacity: 0.5; }
+.invite-row.used { background: rgba(55,208,122,0.05); border-color: rgba(55,208,122,0.3); }
+.invite-mid { font-weight: 500; min-width: 60px; }
+.invite-meta { color: var(--text-dim); flex: 1; font-family: monospace; font-size: 11px; }
+
+/* 锁定状态 — 非 Leader 视角 */
+.remote-config.locked input,
+.remote-config.locked button:not(.btn-close),
+.remote-panel.locked #pm-remote-enabled,
+.remote-panel.locked #pm-new-invite {
+  pointer-events: none; opacity: 0.6;
+}
+
 /* ============ Leader 徽章 ============ */
 .leader-crown {
   display: inline-block;

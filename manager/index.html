@@ -203,10 +203,90 @@
           <textarea id="pm-system-prompt" rows="4" placeholder="例: 本项目核心域是 XXX。所有 API 遵循 RESTful + 统一返回 {code,data,msg}。数据库操作必须走仓储层，不允许在 Controller 里直接 SQL。"></textarea>
           <small class="hint">项目所有成员共享的团队上下文（会作为 system prompt 注入每个成员）。留空=不注入。修改后需要重启成员会话生效。</small>
         </label>
+
+        <!-- ============ 🌐 远程协作（折叠面板）============ -->
+        <details class="remote-panel" id="pm-remote-panel">
+          <summary>
+            🌐 远程协作 <small class="leader-only-tag">👑 仅 Leader 可修改</small>
+            <span class="remote-status" id="pm-remote-status"></span>
+          </summary>
+
+          <div id="pm-remote-disabled-hint" class="hint warn hidden">
+            🔒 此功能由 Leader 管理。当前你看到的是只读视图。
+          </div>
+
+          <label class="field" style="margin-top:10px">
+            <span style="display:flex;align-items:center;gap:8px">
+              <input id="pm-remote-enabled" type="checkbox" />
+              <span>启用远程协作（让本项目通过 Relay 接受远程成员）</span>
+            </span>
+            <small class="hint">关闭时整个项目不会与外部通信。启用后需要先填齐下面 3 项配置。</small>
+          </label>
+
+          <div id="pm-remote-config" class="remote-config">
+            <label class="field">
+              <span>Relay URL <small>(如 wss://relay.example.com:8443)</small></span>
+              <input id="pm-relay-url" type="text" placeholder="wss://relay.example.com:8443" />
+            </label>
+            <label class="field">
+              <span>Team ID</span>
+              <div style="display:flex;gap:8px">
+                <input id="pm-team-id" type="text" style="flex:1" placeholder="t-xxxx (会自动生成)" />
+                <button type="button" id="pm-gen-secret" class="btn btn-ghost btn-sm">🔄 生成新密钥</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Team Secret <small>(注册到 Relay 时用，本地保密)</small></span>
+              <div style="display:flex;gap:8px;align-items:center">
+                <input id="pm-team-secret" type="password" style="flex:1" placeholder="32 字节随机串" />
+                <button type="button" id="pm-toggle-secret" class="btn btn-ghost btn-sm">👁</button>
+                <button type="button" id="pm-copy-secret" class="btn btn-ghost btn-sm">📋</button>
+              </div>
+            </label>
+            <small class="hint">⚠️ Team Secret 是项目密钥，泄露需立刻轮换。Relay 用它验证所有 Hub/Client 签名。</small>
+          </div>
+
+          <div id="pm-invite-section" class="invite-section">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px">
+              <h4 style="margin:0;font-size:13px;color:var(--text-dim)">远程成员邀请</h4>
+              <button type="button" id="pm-new-invite" class="btn btn-primary btn-sm">📤 生成新邀请</button>
+            </div>
+            <div id="pm-invite-list" style="margin-top:8px"></div>
+          </div>
+        </details>
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close-modal="project-modal">取消</button>
         <button id="pm-save" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 邀请详情 modal（生成后显示一次）===== -->
+  <div id="invite-modal" class="modal hidden">
+    <div class="modal-card" style="min-width:560px">
+      <div class="modal-head">
+        <h3>📤 邀请已生成</h3>
+        <button class="btn-close" data-close-modal="invite-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">把下面这串完整字符串发给被邀请人，他用 <code>collab-client join &lt;字符串&gt;</code> 即可加入团队。</p>
+        <p class="hint" style="color:var(--warn)">⚠️ 只显示这一次！关闭后无法再次查看（但邀请记录可在面板里看到）。</p>
+        <textarea id="iv-string" rows="4" readonly style="font-family:monospace;font-size:11px"></textarea>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button type="button" id="iv-copy" class="btn btn-primary btn-sm">📋 复制邀请字符串</button>
+          <button type="button" id="iv-copy-cmd" class="btn btn-ghost btn-sm">📋 复制完整命令</button>
+        </div>
+        <div style="margin-top:14px">
+          <small class="hint">
+            <b>被邀请者:</b> <span id="iv-mid"></span><br/>
+            <b>角色:</b> <span id="iv-role"></span><br/>
+            <b>过期时间:</b> <span id="iv-exp"></span>
+          </small>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-primary" data-close-modal="invite-modal">完成</button>
       </div>
     </div>
   </div>
@@ -244,6 +324,19 @@
           </span>
           <textarea id="mm-system-prompt" rows="5" placeholder="例: 你只做 MCP 工具开发，技术栈 Python + FastAPI + Pydantic。函数必须加 type hints，测试用 pytest。禁区: 不要改前端，不要动数据库 schema。"></textarea>
           <small class="hint">只对该成员生效的个人指令（技术栈/代码风格/职责边界/禁区）。会在项目级指令之后注入。</small>
+        </label>
+        <label class="field">
+          <span>
+            🌐 Transport <small class="leader-only-tag">👑 仅 Leader 可修改</small>
+          </span>
+          <select id="mm-transport">
+            <option value="local">local — 本地 iTerm2 (默认)</option>
+            <option value="remote">remote — 走 Relay (远程接入)</option>
+          </select>
+          <small class="hint">
+            <b>local</b>: 本机 iTerm2 跑 claude (现状)<br/>
+            <b>remote</b>: 该成员通过 collab-client 远程接入, 不在本机起 iTerm2
+          </small>
         </label>
         <details class="advanced">
           <summary>高级选项</summary>
