@@ -1,0 +1,88 @@
+# ============================================================
+# Multi-Claude Collab — .gitignore
+# 业务数据全部排除，仅跟踪代码 + 文档 + 配置模板
+# ============================================================
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+env/
+.eggs/
+
+# ---------- macOS ----------
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.Spotlight-V100
+.Trashes
+
+# ---------- IDE / Editor ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+*.swn
+*~
+.project
+.classpath
+
+# ---------- 运行态（Manager 启动后产生）----------
+*.pid
+*.log
+.running.json
+
+# ---------- 业务数据（用户特定，绝对不入库）----------
+# 项目 + 成员 + 任务（含真实业务）
+manager/projects.json
+manager/tasks.json
+manager/audit.jsonl
+members.json
+.whoami
+
+# iTerm2 Profile 映射（含用户的真实 profile 名，可能透露业务信息）
+scripts/iterm-profiles.conf
+
+# Manager 自动生成的团队简报（每次启动会重写，无需跟踪）
+manager/teams/*
+!manager/teams/.gitkeep
+
+# 各项目 workspace（每个项目独立的 inbox / tasks / log / members）
+workspaces/*
+!workspaces/.gitkeep
+
+# 老的顶层 inbox / tasks / log（pre-workspace 结构，仍可能有人用）
+inbox/*
+!inbox/.gitkeep
+tasks/active/*
+tasks/done/*
+!tasks/active/.gitkeep
+!tasks/done/.gitkeep
+log/*
+!log/.gitkeep
+
+# ---------- 备份 / 临时 ----------
+*.bak
+*.bak-*
+*.tmp
+*.json.tmp
+*.orig
+
+# ---------- 环境变量 / 密钥（防御性，currently 未使用但留口子）----------
+.env
+.env.local
+.env.*.local
+secrets.json
+**/credentials.json
+*.pem
+*.key

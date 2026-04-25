@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "next_project_seq": 2,
+  "next_member_seq": 4,
+  "projects": [
+    {
+      "id": "p1",
+      "name": "Team Alpha",
+      "description": "示例项目 — 全栈团队",
+      "layout": "2x2",
+      "auto_poll": true,
+      "poll_interval": "30s",
+      "startup_prompt": "简要介绍你自己：身份、职责边界、负责项目的技术栈概况。然后检查收件箱。",
+      "system_prompt": "本项目是一个示例团队，所有交流用中文，所有代码用 TypeScript / Python。",
+      "leader_id": "alice",
+      "created_at": "2026-04-25 00:00:00",
+      "member_ids": ["alice", "bob", "carol"]
+    }
+  ],
+  "members": [
+    {
+      "id": "alice",
+      "name": "Alice",
+      "project_path": "/Users/YOU/Object/your-frontend-project",
+      "role": "Team Lead / 前端开发",
+      "launch_command": "claude",
+      "iterm_profile": "",
+      "system_prompt": "你是 Team Alpha 的 Lead 兼前端开发。技术栈 TypeScript + React。代码风格遵循 prettier 默认配置。"
+    },
+    {
+      "id": "bob",
+      "name": "Bob",
+      "project_path": "/Users/YOU/Object/your-backend-project",
+      "role": "后端开发",
+      "launch_command": "claude",
+      "iterm_profile": "",
+      "system_prompt": "你是后端开发。技术栈 Python + FastAPI。函数必须加 type hints，测试用 pytest。"
+    },
+    {
+      "id": "carol",
+      "name": "Carol",
+      "project_path": "/Users/YOU/Object/your-qa-workspace",
+      "role": "QA / 测试工程师",
+      "launch_command": "claude",
+      "iterm_profile": "",
+      "system_prompt": "你是 QA。负责接口/UI 自动化测试。用 pytest + Playwright。"
+    }
+  ]
+}

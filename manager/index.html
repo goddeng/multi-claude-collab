@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Collab 团队管理</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">🎯</span>
+      <span class="title">Collab 团队管理</span>
+    </div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="projects">项目 <span class="tab-count" id="count-projects">0</span></button>
+      <button class="tab" data-tab="tasks">任务看板 <span class="tab-count" id="count-tasks-total">0</span></button>
+      <button class="tab" data-tab="members">成员池 <span class="tab-count" id="count-members">0</span></button>
+      <button class="tab" data-tab="collab">协作日志 <span class="tab-count" id="count-tasks">0</span></button>
+      <button class="tab" data-tab="audit">审计 <span class="tab-count" id="count-audit">0</span></button>
+    </nav>
+    <div class="actions">
+      <button id="btn-refresh" class="btn btn-ghost btn-icon" title="刷新">↻</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ===== 项目 Tab ===== -->
+    <section id="tab-projects" class="tab-panel">
+      <div class="panel-head">
+        <h2>项目团队</h2>
+        <button id="btn-new-project" class="btn btn-primary">+ 新建项目</button>
+      </div>
+      <div id="project-list" class="project-grid"></div>
+      <div id="projects-empty" class="empty hidden">
+        <div class="empty-icon">📋</div>
+        <div class="empty-text">还没有项目，点 "+ 新建项目" 开始</div>
+      </div>
+    </section>
+
+    <!-- ===== 成员 Tab ===== -->
+    <section id="tab-members" class="tab-panel hidden">
+      <div class="panel-head">
+        <h2>成员池<span class="panel-hint">（可复用到多个项目）</span></h2>
+        <button id="btn-new-member" class="btn btn-primary">+ 新建成员</button>
+      </div>
+      <div id="member-table-wrap">
+        <table id="member-table" class="data-table">
+          <thead>
+            <tr>
+              <th style="width: 26px"></th>
+              <th>成员</th>
+              <th>角色</th>
+              <th>项目目录</th>
+              <th>属于项目</th>
+              <th style="width: 180px; text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="member-rows"></tbody>
+        </table>
+      </div>
+      <div id="members-empty" class="empty hidden">
+        <div class="empty-icon">👥</div>
+        <div class="empty-text">还没有成员，点 "+ 新建成员" 开始</div>
+      </div>
+    </section>
+
+    <!-- ===== 任务看板 Tab ===== -->
+    <section id="tab-tasks" class="tab-panel hidden">
+      <div class="panel-head">
+        <h2>任务看板
+          <span class="panel-hint" id="tk-proj-hint"></span>
+        </h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <label style="font-size:12px;color:var(--text-dim)">项目:</label>
+          <select id="tk-project-select" class="btn btn-ghost btn-sm" style="font-size:13px"></select>
+          <div class="seg-toggle">
+            <button class="seg-btn active" data-view="status">按状态</button>
+            <button class="seg-btn" data-view="member">按成员</button>
+          </div>
+          <button id="btn-new-task" class="btn btn-primary btn-sm">+ 新建任务</button>
+          <button id="btn-refresh-tasks" class="btn btn-ghost btn-icon btn-sm" title="刷新">↻</button>
+        </div>
+      </div>
+      <div id="tk-board" class="kanban"></div>
+      <div id="tk-empty" class="empty hidden">
+        <div class="empty-icon">🗂️</div>
+        <div class="empty-text">这个项目还没有任务，点 "+ 新建任务" 开始</div>
+      </div>
+    </section>
+
+    <!-- ===== 新建任务 modal ===== -->
+    <div id="task-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="tkm-title">新建任务</h3>
+          <button class="btn-close" data-close-modal="task-modal">×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>标题 *</span>
+            <input id="tkm-title-input" type="text" placeholder="例: 新增数字资产到期提醒" />
+          </label>
+          <label class="field">
+            <span>描述（可选）</span>
+            <textarea id="tkm-desc" rows="3" placeholder="详细要求、参考链接等"></textarea>
+          </label>
+          <div style="display:flex;gap:10px">
+            <label class="field" style="flex:1">
+              <span>创建人（你） *</span>
+              <select id="tkm-creator"></select>
+            </label>
+            <label class="field" style="flex:1">
+              <span>分派给 *</span>
+              <select id="tkm-assignee"></select>
+            </label>
+          </div>
+          <small class="hint">保存后，将立即推送到 <b id="tkm-assignee-name"></b> 的终端（在线时实时注入；离线则写入收件箱 + 桌面通知）。</small>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="task-modal">取消</button>
+          <button id="tkm-save" class="btn btn-primary">创建并分派</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 任务详情 modal ===== -->
+    <div id="task-detail-modal" class="modal hidden">
+      <div class="modal-card" style="min-width: 640px">
+        <div class="modal-head">
+          <h3 id="tdm-title">任务详情</h3>
+          <button class="btn-close" data-close-modal="task-detail-modal">×</button>
+        </div>
+        <div class="modal-body" id="tdm-body"></div>
+        <div class="modal-foot" id="tdm-foot"></div>
+      </div>
+    </div>
+
+  <!-- ===== 项目 modal ===== -->
+  <div id="project-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="pm-title">新建项目</h3>
+        <button class="btn-close" data-close-modal="project-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>项目名</span>
+          <input id="pm-name" type="text" placeholder="例: Team Alpha" />
+        </label>
+        <label class="field">
+          <span>描述（可选）</span>
+          <textarea id="pm-desc" rows="2" placeholder="这个团队在干啥"></textarea>
+        </label>
+        <label class="field">
+          <span>启动布局</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <input id="pm-rows" type="number" min="1" max="6" value="2" style="width:56px;text-align:center" />
+            <span style="color:var(--text-dim)">行 ×</span>
+            <input id="pm-cols" type="number" min="1" max="6" value="2" style="width:56px;text-align:center" />
+            <span style="color:var(--text-dim)">列</span>
+            <span id="pm-layout-preview" style="color:var(--text-faint);font-size:12px;margin-left:8px"></span>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:6px">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="setLayout(2,2)">2×2</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="setLayout(2,3)">2×3</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="setLayout(3,2)">3×2</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="setLayout(1,0)">横排</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="setLayout(0,1)">竖排</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('pm-rows').value=0;document.getElementById('pm-cols').value=0;updateLayoutPreview()">自动</button>
+          </div>
+          <small class="hint">0 = 自动推断该维度。如 "0行×0列" = 根据成员数自动选最佳网格。</small>
+        </label>
+        <label class="field">
+          <span>自动轮询收件箱</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+              <input id="pm-autopoll" type="checkbox" checked />
+              <span>启动后自动开始</span>
+            </label>
+            <span style="color:var(--text-dim)">间隔</span>
+            <input id="pm-pollinterval" type="text" value="30s" style="width:60px;text-align:center" placeholder="30s" />
+          </div>
+          <small class="hint">开启后，每个成员启动完成会自动运行 <code>/loop &lt;间隔&gt; 检查收件箱处理任务</code>。可随时在控制台手动开关。</small>
+        </label>
+        <label class="field">
+          <span>启动后自动发送（可自定义）</span>
+          <input id="pm-startup" type="text" placeholder="简要介绍你自己：身份、职责边界、负责项目的技术栈概况。然后检查收件箱。" />
+          <small class="hint">每个成员 Claude 启动后自动收到这句话。留空用默认值。</small>
+        </label>
+        <label class="field">
+          <span>👑 项目 Leader（团队负责人）</span>
+          <select id="pm-leader">
+            <option value="">— 未指定（任何成员可 claim）—</option>
+          </select>
+          <small class="hint">Leader 可在自己的 Claude 终端里用 <code>team.sh role/prompt/leader</code> 命令配置团队分工。</small>
+        </label>
+        <label class="field">
+          <span>
+            📌 项目级 System Prompt（可选）
+            <button type="button" class="btn btn-ghost btn-sm" id="pm-use-template" style="float:right;font-size:11px;padding:2px 8px">📚 从模板导入</button>
+          </span>
+          <textarea id="pm-system-prompt" rows="4" placeholder="例: 本项目核心域是 XXX。所有 API 遵循 RESTful + 统一返回 {code,data,msg}。数据库操作必须走仓储层，不允许在 Controller 里直接 SQL。"></textarea>
+          <small class="hint">项目所有成员共享的团队上下文（会作为 system prompt 注入每个成员）。留空=不注入。修改后需要重启成员会话生效。</small>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close-modal="project-modal">取消</button>
+        <button id="pm-save" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 成员 modal ===== -->
+  <div id="member-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="mm-title">新建成员</h3>
+        <button class="btn-close" data-close-modal="member-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>成员 ID <span id="mm-id-readonly-hint" style="color:var(--text-faint)">（创建后不可改）</span></span>
+          <input id="mm-id" type="text" placeholder="例: alice / bob / carol" />
+          <small class="hint">小写字母/数字/-/_，以字母开头。队友将用此 ID 与你通信（team.sh assign &lt;id&gt;）。<br/>留空则自动生成 m1/m2/...</small>
+        </label>
+        <label class="field">
+          <span>成员名称 *</span>
+          <input id="mm-name" type="text" placeholder="例: Alice (前端开发)" />
+        </label>
+        <label class="field">
+          <span>项目目录 *</span>
+          <input id="mm-path" type="text" placeholder="/Users/YOU/Object/your-project" />
+          <small id="mm-path-hint" class="hint"></small>
+        </label>
+        <label class="field">
+          <span>角色（别人能据此识别你的职责）</span>
+          <input id="mm-role" type="text" placeholder="例: AI 中台开发 / MCP 工具开发 / ERP 业务开发" />
+        </label>
+        <label class="field">
+          <span>
+            🎯 个人 System Prompt（可选）
+            <button type="button" class="btn btn-ghost btn-sm" id="mm-use-template" style="float:right;font-size:11px;padding:2px 8px">📚 从模板导入</button>
+          </span>
+          <textarea id="mm-system-prompt" rows="5" placeholder="例: 你只做 MCP 工具开发，技术栈 Python + FastAPI + Pydantic。函数必须加 type hints，测试用 pytest。禁区: 不要改前端，不要动数据库 schema。"></textarea>
+          <small class="hint">只对该成员生效的个人指令（技术栈/代码风格/职责边界/禁区）。会在项目级指令之后注入。</small>
+        </label>
+        <details class="advanced">
+          <summary>高级选项</summary>
+          <label class="field">
+            <span>启动命令</span>
+            <input id="mm-cmd" type="text" placeholder="claude" />
+            <small class="hint">默认 <code>claude</code>；有历史会话时自动加 <code>--continue</code></small>
+          </label>
+          <label class="field">
+            <span>iTerm2 Profile 名</span>
+            <input id="mm-profile" type="text" placeholder="留空用 Default" />
+          </label>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close-modal="member-modal">取消</button>
+        <button id="mm-save" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 成员 picker modal（挂成员到项目）===== -->
+  <div id="picker-modal" class="modal hidden">
+    <div class="modal-card" style="min-width: 520px">
+      <div class="modal-head">
+        <h3>为 <span id="pk-proj-name"></span> 挂成员</h3>
+        <button class="btn-close" data-close-modal="picker-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">✅ 勾选的成员会被加入此项目。成员可同时属于多个项目。</p>
+        <div id="pk-list" class="picker-list"></div>
+        <div style="padding-top: 8px">
+          <button id="pk-new" class="btn btn-ghost btn-sm">+ 新建成员并加入</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close-modal="picker-modal">取消</button>
+        <button id="pk-save" class="btn btn-primary">保存挂接</button>
+      </div>
+    </div>
+  </div>
+
+    <!-- ===== 审计日志 Tab ===== -->
+    <section id="tab-audit" class="tab-panel hidden">
+      <div class="panel-head">
+        <h2>审计日志 <span class="panel-hint">（Leader 对团队/成员配置的所有修改）</span></h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="audit-filter-actor" class="btn btn-ghost btn-sm" style="font-size:12px;padding:4px 8px;width:100px" placeholder="Actor…" />
+          <input id="audit-filter-target" class="btn btn-ghost btn-sm" style="font-size:12px;padding:4px 8px;width:100px" placeholder="Target…" />
+          <button id="btn-audit-refresh" class="btn btn-ghost btn-icon btn-sm" title="刷新">↻</button>
+        </div>
+      </div>
+      <div id="audit-list"></div>
+      <div id="audit-empty" class="empty hidden">
+        <div class="empty-icon">📜</div>
+        <div class="empty-text">还没有审计记录</div>
+      </div>
+    </section>
+
+    <!-- ===== Prompt 模板选择 modal ===== -->
+    <div id="template-modal" class="modal hidden">
+      <div class="modal-card" style="min-width:720px">
+        <div class="modal-head">
+          <h3>📚 从模板导入 System Prompt</h3>
+          <button class="btn-close" data-close-modal="template-modal">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint">选一个预置模板作为起点，保存到文本框后你还可以继续编辑。</p>
+          <div id="tp-list" class="template-grid"></div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="template-modal">取消</button>
+          <button id="tp-apply" class="btn btn-primary" disabled>应用到输入框</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 审计详情 modal（对比 before/after） ===== -->
+    <div id="audit-detail-modal" class="modal hidden">
+      <div class="modal-card" style="min-width:720px">
+        <div class="modal-head">
+          <h3 id="ad-title">审计详情</h3>
+          <button class="btn-close" data-close-modal="audit-detail-modal">×</button>
+        </div>
+        <div class="modal-body" id="ad-body"></div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="audit-detail-modal">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 协作日志 Tab ===== -->
+    <section id="tab-collab" class="tab-panel hidden">
+      <div class="panel-head">
+        <h2>协作日志</h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <label style="font-size:12px;color:var(--text-dim)">项目:</label>
+          <select id="collab-project-select" class="btn btn-ghost btn-sm" style="font-size:13px"></select>
+          <button id="btn-refresh-collab" class="btn btn-ghost btn-icon btn-sm" title="刷新">↻</button>
+        </div>
+      </div>
+      <div id="collab-content"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

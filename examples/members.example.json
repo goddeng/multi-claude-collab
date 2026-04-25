@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "next_task_seq": 1,
+  "teams": [
+    {
+      "id": "team-alpha",
+      "name": "Team Alpha",
+      "members": ["alice", "bob", "carol"]
+    }
+  ],
+  "members": [
+    {
+      "id": "alice",
+      "name": "Alice",
+      "project_path": "/Users/YOU/Object/your-frontend-project",
+      "role": "Team Lead / 前端开发",
+      "skills": ["TypeScript", "React", "UI/UX"],
+      "added_at": "2026-04-25"
+    },
+    {
+      "id": "bob",
+      "name": "Bob",
+      "project_path": "/Users/YOU/Object/your-backend-project",
+      "role": "后端开发",
+      "skills": ["Python", "FastAPI", "PostgreSQL"],
+      "added_at": "2026-04-25"
+    },
+    {
+      "id": "carol",
+      "name": "Carol",
+      "project_path": "/Users/YOU/Object/your-qa-workspace",
+      "role": "QA / 测试工程师",
+      "skills": ["pytest", "Playwright", "API testing"],
+      "added_at": "2026-04-25"
+    }
+  ]
+}
